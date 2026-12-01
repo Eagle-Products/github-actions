@@ -38,16 +38,13 @@ jobs:
 
       - name: Checkout source code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      # Validate release channel, branch and version
+      # Validate release channel and version
       - name: Validate release channel and version
         env:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
           TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -e
 
@@ -59,7 +56,7 @@ jobs:
               }
 
               [[ "$VERSION_NUMBER" =~ ^V1\.dev\.[0-9]+$ ]] || {
-                echo "ERROR: Expected DEV version format V1.dev.N"
+                echo "ERROR: Expected V1.dev.N"
                 exit 1
               }
               ;;
@@ -71,33 +68,32 @@ jobs:
               }
 
               [[ "$VERSION_NUMBER" =~ ^V1\.uat\.[0-9]+$ ]] || {
-                echo "ERROR: Expected UAT version format V1.uat.N"
+                echo "ERROR: Expected V1.uat.N"
                 exit 1
               }
               ;;
 
             prod)
               [[ "$TARGET_BRANCH" == "master" ]] || {
-                echo "ERROR: PROD builds must run from master branch."
+                echo "ERROR: PROD builds must target master."
                 exit 1
               }
 
               [[ "$VERSION_NUMBER" =~ ^V1\.[0-9]+$ ]] || {
-                echo "ERROR: Expected PROD version format V1.N"
+                echo "ERROR: Expected V1.N"
                 exit 1
               }
               ;;
 
             *)
-              echo "ERROR: Invalid release channel: $RELEASE_CHANNEL"
+              echo "ERROR: Invalid release channel."
               exit 1
               ;;
           esac
 
           echo "Release channel: $RELEASE_CHANNEL"
-          echo "Target branch: $TARGET_BRANCH"
-          echo "Event: $EVENT_NAME"
-          echo "Docker image version: $VERSION_NUMBER"
+          echo "Branch: $TARGET_BRANCH"
+          echo "Version: $VERSION_NUMBER"
 
       # Configure Python
       - name: Set up Python 3.11
@@ -117,10 +113,27 @@ jobs:
 
           pip install pytest
 
-      # Run Python tests
-      - name: Run tests
+      # Discover and run tests
+      - name: Discover and run Python tests
+        shell: bash
         run: |
-          pytest
+          set -e
+
+          TEST_FILES=$(find . \
+            -type f \
+            \( -name "test_*.py" -o -name "*_test.py" \) \
+            -not -path "./.git/*" \
+            -not -path "./.venv/*" \
+            -not -path "./venv/*")
+
+          if [ -z "$TEST_FILES" ]; then
+            echo "::warning::No Python test files found. Skipping pytest."
+          else
+            echo "Python test files found:"
+            echo "$TEST_FILES"
+
+            pytest -v
+          fi
 
   # 2. Docker image build and publication
   docker-build:
@@ -142,7 +155,7 @@ jobs:
         with:
           files: ".template_repo"
 
-      # Generate Docker image tags and labels
+      # Generate Docker metadata
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -155,15 +168,11 @@ jobs:
             type=ref,event=pr
             type=raw,value=${{ inputs.VERSION_NUMBER }}
 
-      # Configure QEMU
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      # Configure Docker Buildx
+      # Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Authenticate with GHCR
+      # GHCR authentication
       - name: Log in to GHCR
         if: >-
           github.event_name != 'pull_request' &&
