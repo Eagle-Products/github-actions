@@ -1,0 +1,184 @@
+
+name: Pre Pull Request Check Python Main
+
+on:
+  workflow_call:
+    inputs:
+      VERSION_NUMBER:
+        description: Docker image version to publish
+        required: true
+        type: string
+
+      org_name:
+        description: GitHub organization name
+        required: true
+        type: string
+
+      release_channel:
+        description: Release channel - dev, uat or prod
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+
+  # 1. Python build and test
+  prepr-check:
+    name: Python 3.11 Build and Test
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Validate release channel, branch and image version
+      - name: Validate release channel and version
+        env:
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          set -e
+
+          case "$RELEASE_CHANNEL" in
+            dev)
+              [[ "$BRANCH_NAME" == "dev" ]] || {
+                echo "ERROR: DEV builds must run from dev branch."
+                exit 1
+              }
+              [[ "$VERSION_NUMBER" =~ ^V1\.dev\.[0-9]+$ ]] || {
+                echo "ERROR: Expected DEV version format V1.dev.N"
+                exit 1
+              }
+              ;;
+
+            uat)
+              [[ "$BRANCH_NAME" == "master" ]] || {
+                echo "ERROR: UAT builds must run from master branch."
+                exit 1
+              }
+              [[ "$VERSION_NUMBER" =~ ^V1\.uat\.[0-9]+$ ]] || {
+                echo "ERROR: Expected UAT version format V1.uat.N"
+                exit 1
+              }
+              ;;
+
+            prod)
+              [[ "$BRANCH_NAME" =~ ^prod- ]] || {
+                echo "ERROR: PROD builds must run from a prod-* branch."
+                exit 1
+              }
+              [[ "$VERSION_NUMBER" =~ ^V1\.[0-9]+$ ]] || {
+                echo "ERROR: Expected PROD version format V1.N"
+                exit 1
+              }
+              ;;
+
+            *)
+              echo "ERROR: Invalid release channel: $RELEASE_CHANNEL"
+              exit 1
+              ;;
+          esac
+
+          echo "Release channel: $RELEASE_CHANNEL"
+          echo "Branch: $BRANCH_NAME"
+          echo "Docker image version: $VERSION_NUMBER"
+
+      # Configure Python
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      # Install application dependencies
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+
+          pip install pytest
+
+      # Run Python tests
+      - name: Run tests
+        run: |
+          pytest
+
+      # Check template repository
+      - name: Check is template repo
+        id: check_template_repo
+        uses: andstor/file-existence-action@v1
+        with:
+          files: ".template_repo"
+
+  # 2. Docker image build and publication
+  docker-build:
+    name: Docker Build and Publish
+    needs:
+      - prepr-check
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Check is template repo
+        id: check_template_repo
+        uses: andstor/file-existence-action@v1
+        with:
+          files: ".template_repo"
+
+      # Generate Docker image tags and labels
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ inputs.release_channel }}
+            type=ref,event=branch
+            type=ref,event=tag
+            type=ref,event=pr
+            type=raw,value=${{ inputs.VERSION_NUMBER }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Authenticate with GHCR
+      - name: Log in to GHCR
+        if: >-
+          github.event_name != 'pull_request' &&
+          steps.check_template_repo.outputs.files_exists == 'false'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build and publish Docker image
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' && steps.check_template_repo.outputs.files_exists == 'false' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
