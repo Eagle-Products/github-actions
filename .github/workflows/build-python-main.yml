@@ -30,7 +30,7 @@ env:
 jobs:
 
   # 1. Python build and test
-  prepr-check:
+  build-and-test:
     name: Python 3.11 Build and Test
     runs-on: ubuntu-latest
 
@@ -41,21 +41,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Validate release channel, branch and image version
+      # Validate release channel, branch and version
       - name: Validate release channel and version
         env:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
-          BRANCH_NAME: ${{ github.ref_name }}
+          TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -e
 
           case "$RELEASE_CHANNEL" in
             dev)
-              [[ "$BRANCH_NAME" == "dev" ]] || {
-                echo "ERROR: DEV builds must run from dev branch."
+              [[ "$TARGET_BRANCH" == "dev" ]] || {
+                echo "ERROR: DEV builds must target dev branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.dev\.[0-9]+$ ]] || {
                 echo "ERROR: Expected DEV version format V1.dev.N"
                 exit 1
@@ -63,10 +65,11 @@ jobs:
               ;;
 
             uat)
-              [[ "$BRANCH_NAME" == "master" ]] || {
-                echo "ERROR: UAT builds must run from master branch."
+              [[ "$TARGET_BRANCH" == "uat" ]] || {
+                echo "ERROR: UAT builds must target uat branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.uat\.[0-9]+$ ]] || {
                 echo "ERROR: Expected UAT version format V1.uat.N"
                 exit 1
@@ -74,10 +77,11 @@ jobs:
               ;;
 
             prod)
-              [[ "$BRANCH_NAME" =~ ^prod- ]] || {
-                echo "ERROR: PROD builds must run from a prod-* branch."
+              [[ "$TARGET_BRANCH" == "master" ]] || {
+                echo "ERROR: PROD builds must run from master branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.[0-9]+$ ]] || {
                 echo "ERROR: Expected PROD version format V1.N"
                 exit 1
@@ -91,7 +95,8 @@ jobs:
           esac
 
           echo "Release channel: $RELEASE_CHANNEL"
-          echo "Branch: $BRANCH_NAME"
+          echo "Target branch: $TARGET_BRANCH"
+          echo "Event: $EVENT_NAME"
           echo "Docker image version: $VERSION_NUMBER"
 
       # Configure Python
@@ -99,9 +104,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+          cache: pip
 
-      # Install application dependencies
+      # Install dependencies
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -117,18 +122,12 @@ jobs:
         run: |
           pytest
 
-      # Check template repository
-      - name: Check is template repo
-        id: check_template_repo
-        uses: andstor/file-existence-action@v1
-        with:
-          files: ".template_repo"
-
   # 2. Docker image build and publication
   docker-build:
     name: Docker Build and Publish
     needs:
-      - prepr-check
+      - build-and-test
+
     runs-on: ubuntu-latest
 
     steps:
@@ -136,6 +135,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
+      # Check template repository
       - name: Check is template repo
         id: check_template_repo
         uses: andstor/file-existence-action@v1
@@ -155,9 +155,11 @@ jobs:
             type=ref,event=pr
             type=raw,value=${{ inputs.VERSION_NUMBER }}
 
+      # Configure QEMU
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
+      # Configure Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -177,7 +179,11 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' && steps.check_template_repo.outputs.files_exists == 'false' }}
+          push: >-
+            ${{
+              github.event_name != 'pull_request' &&
+              steps.check_template_repo.outputs.files_exists == 'false'
+            }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
