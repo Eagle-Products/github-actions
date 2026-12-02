@@ -33,9 +33,8 @@ env:
 
 jobs:
 
-  # 1. React.js build and test
   prepr-check:
-    name: React.js 20 Build and Test
+    name: React.js 20 Build, Test and Docker Publish
     runs-on: ubuntu-latest
 
     strategy:
@@ -44,15 +43,17 @@ jobs:
 
     steps:
 
+      # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
 
+      # 2. Setup Node.js
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
 
-      # Validate release channel, branch and version
+      # 3. Validate release channel, branch and version
       - name: Validate release channel and version
         env:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
@@ -68,6 +69,7 @@ jobs:
                 echo "ERROR: DEV builds must run from dev branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.dev\.[0-9]+$ ]] || {
                 echo "ERROR: Expected DEV version format V1.dev.N"
                 exit 1
@@ -79,6 +81,7 @@ jobs:
                 echo "ERROR: UAT builds must run from master branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.uat\.[0-9]+$ ]] || {
                 echo "ERROR: Expected UAT version format V1.uat.N"
                 exit 1
@@ -90,6 +93,7 @@ jobs:
                 echo "ERROR: PROD builds must run from a prod-* branch."
                 exit 1
               }
+
               [[ "$VERSION_NUMBER" =~ ^V1\.[0-9]+$ ]] || {
                 echo "ERROR: Expected PROD version format V1.N"
                 exit 1
@@ -106,7 +110,7 @@ jobs:
           echo "Branch: $BRANCH_NAME"
           echo "Docker image version: $VERSION_NUMBER"
 
-      # Configure GitHub Packages authentication
+      # 4. Configure GitHub Packages authentication
       - name: Create NPMRC
         shell: bash
         run: |
@@ -119,122 +123,32 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # Install dependencies
+      # 5. Install dependencies
       - name: Yarn Install
         run: yarn install
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # Build React.js application
+      # 6. Build React application
       - name: Build
         run: yarn build
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # Run tests
+      # 7. Run tests
       - name: Run tests
         run: yarn test:cov
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # Verify React build output
-      - name: Verify React Build Output
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Checking React build output..."
-
-          if [ -d "build" ]; then
-            echo "SUCCESS: build/ directory exists."
-            ls -lah build/
-          elif [ -d "dist" ]; then
-            echo "ERROR: React generated dist/, not build/."
-            echo "Check the Dockerfile COPY instruction."
-            exit 1
-          else
-            echo "ERROR: Neither build/ nor dist/ directory exists."
-            echo "Check the yarn build command and package.json."
-            exit 1
-          fi
-
-      # Check template repository
+      # 8. Check template repository
       - name: Check is template repo
         id: check_template_repo
         uses: andstor/file-existence-action@v1
         with:
           files: ".template_repo"
 
-  # 2. Docker image build and publication
-  docker-build:
-    name: Docker Build and Publish
-    needs:
-      - prepr-check
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Checkout source code
-        uses: actions/checkout@v4
-
-      - name: Check is template repo
-        id: check_template_repo
-        uses: andstor/file-existence-action@v1
-        with:
-          files: ".template_repo"
-
-      # A new runner is used for this job.
-      # Install dependencies and build again so build/ exists here.
-      - name: Use Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Create NPMRC
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
-          echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com" >> ~/.npmrc
-          echo "@eagle-projects:registry=https://npm.pkg.github.com" >> ~/.npmrc
-          echo 'registry "https://registry.yarnpkg.com"' >> ~/.yarnrc
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
-
-      - name: Yarn Install
-        run: yarn install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
-
-      - name: Build React application for Docker
-        run: yarn build
-
-      # Confirm that Docker has the expected build directory
-      - name: Verify Docker Build Context
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Current directory:"
-          pwd
-
-          echo "Repository files:"
-          ls -lah
-
-          if [ ! -d "build" ]; then
-            echo "ERROR: build/ directory is missing."
-            echo "Docker cannot execute COPY build/."
-            exit 1
-          fi
-
-          if [ -z "$(find build -type f -print -quit)" ]; then
-            echo "ERROR: build/ directory is empty."
-            exit 1
-          fi
-
-          echo "SUCCESS: Docker build directory is ready."
-          find build -maxdepth 2 -type f | head -30
-
-      # Generate Docker image tags and labels
+      # 9. Extract Docker metadata
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -247,13 +161,15 @@ jobs:
             type=ref,event=pr
             type=raw,value=${{ inputs.VERSION_NUMBER }}
 
+      # 10. Setup QEMU
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
+      # 11. Setup Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Authenticate with GHCR
+      # 12. Login to GitHub Container Registry
       - name: Log in to GHCR
         if: >-
           github.event_name != 'pull_request' &&
@@ -264,12 +180,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Build and publish Docker image
+      # 13. Build and publish Docker image
       - name: Build and push Docker image
+        if: steps.check_template_repo.outputs.files_exists == 'false'
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' && steps.check_template_repo.outputs.files_exists == 'false' }}
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
