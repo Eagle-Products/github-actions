@@ -4,13 +4,13 @@ name: Pre Pull Request Check Reactjs Main
 on:
   workflow_call:
     inputs:
-      VERSION_NUMBER:
-        description: Docker image version to publish
+      org_name:
+        description: GitHub Packages organization scope
         required: true
         type: string
 
-      org_name:
-        description: GitHub Packages organization scope
+      VERSION_NUMBER:
+        description: Docker image version to publish
         required: true
         type: string
 
@@ -38,21 +38,29 @@ jobs:
     name: React.js 20 Build and Test
     runs-on: ubuntu-latest
 
+    strategy:
+      matrix:
+        node-version: [20.x]
+
     steps:
 
       - name: Checkout source code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      # Validate release channel, branch and image version
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      # Validate release channel, branch and version
       - name: Validate release channel and version
         env:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
-          BRANCH_NAME: ${{ github.ref_name }}
+          BRANCH_NAME: ${{ github.event.pull_request.base.ref || github.ref_name }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           case "$RELEASE_CHANNEL" in
             dev)
@@ -98,14 +106,9 @@ jobs:
           echo "Branch: $BRANCH_NAME"
           echo "Docker image version: $VERSION_NUMBER"
 
-      # Configure Node.js 20
-      - name: Use Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
       # Configure GitHub Packages authentication
       - name: Create NPMRC
+        shell: bash
         run: |
           echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
           echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com" >> ~/.npmrc
@@ -123,6 +126,21 @@ jobs:
       # Build React.js application
       - name: Build
         run: yarn build
+
+      # Verify build output
+      - name: Verify React Build Output
+        shell: bash
+        run: |
+          echo "Checking generated build directories..."
+
+          for DIR in build dist out; do
+            if [ -d "$DIR" ]; then
+              echo "Found directory: $DIR"
+              ls -la "$DIR" | head -20
+            else
+              echo "Directory not found: $DIR"
+            fi
+          done
 
       # Run tests
       - name: Run tests
