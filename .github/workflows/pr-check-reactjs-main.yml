@@ -110,6 +110,8 @@ jobs:
       - name: Create NPMRC
         shell: bash
         run: |
+          set -euo pipefail
+
           echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
           echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com" >> ~/.npmrc
           echo "@eagle-projects:registry=https://npm.pkg.github.com" >> ~/.npmrc
@@ -127,26 +129,32 @@ jobs:
       - name: Build
         run: yarn build
 
-      # Verify build output
-      - name: Verify React Build Output
-        shell: bash
-        run: |
-          echo "Checking generated build directories..."
-
-          for DIR in build dist out; do
-            if [ -d "$DIR" ]; then
-              echo "Found directory: $DIR"
-              ls -la "$DIR" | head -20
-            else
-              echo "Directory not found: $DIR"
-            fi
-          done
-
       # Run tests
       - name: Run tests
         run: yarn test:cov
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      # Verify React build output
+      - name: Verify React Build Output
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking React build output..."
+
+          if [ -d "build" ]; then
+            echo "SUCCESS: build/ directory exists."
+            ls -lah build/
+          elif [ -d "dist" ]; then
+            echo "ERROR: React generated dist/, not build/."
+            echo "Check the Dockerfile COPY instruction."
+            exit 1
+          else
+            echo "ERROR: Neither build/ nor dist/ directory exists."
+            echo "Check the yarn build command and package.json."
+            exit 1
+          fi
 
       # Check template repository
       - name: Check is template repo
@@ -172,6 +180,59 @@ jobs:
         uses: andstor/file-existence-action@v1
         with:
           files: ".template_repo"
+
+      # A new runner is used for this job.
+      # Install dependencies and build again so build/ exists here.
+      - name: Use Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Create NPMRC
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
+          echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com" >> ~/.npmrc
+          echo "@eagle-projects:registry=https://npm.pkg.github.com" >> ~/.npmrc
+          echo 'registry "https://registry.yarnpkg.com"' >> ~/.yarnrc
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      - name: Yarn Install
+        run: yarn install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      - name: Build React application for Docker
+        run: yarn build
+
+      # Confirm that Docker has the expected build directory
+      - name: Verify Docker Build Context
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Current directory:"
+          pwd
+
+          echo "Repository files:"
+          ls -lah
+
+          if [ ! -d "build" ]; then
+            echo "ERROR: build/ directory is missing."
+            echo "Docker cannot execute COPY build/."
+            exit 1
+          fi
+
+          if [ -z "$(find build -type f -print -quit)" ]; then
+            echo "ERROR: build/ directory is empty."
+            exit 1
+          fi
+
+          echo "SUCCESS: Docker build directory is ready."
+          find build -maxdepth 2 -type f | head -30
 
       # Generate Docker image tags and labels
       - name: Extract Docker metadata
@@ -213,5 +274,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          secrets: |
-            NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
