@@ -12,6 +12,10 @@ on:
         description: GitHub Packages organization scope
         required: true
         type: string
+      release_channel:
+        description: Release channel - dev or uat
+        required: true
+        type: string
     secrets:
       NODE_AUTH_TOKEN:
         description: Token to install private npm packages
@@ -31,15 +35,27 @@ jobs:
         shell: bash
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
         run: |
-          if [[ "$GITHUB_REF_NAME" != "dev" ]]; then
-            echo "This workflow must run from the dev branch."
+          if [[ "$RELEASE_CHANNEL" == "dev" ]]; then
+            EXPECTED_BRANCH="dev"
+            VERSION_PATTERN='^v1\.dev\.[0-9]+$'
+          elif [[ "$RELEASE_CHANNEL" == "uat" ]]; then
+            EXPECTED_BRANCH="master"
+            VERSION_PATTERN='^v1\.uat\.[0-9]+$'
+          else
+            echo "Unsupported release channel: $RELEASE_CHANNEL"
             exit 1
           fi
 
-          if [[ ! "$VERSION_NUMBER" =~ ^v1\.dev\.[0-9]+$ ]]; then
-            echo "Invalid DEV version: $VERSION_NUMBER"
-            echo "Expected format: v1.dev.N"
+          if [[ "$GITHUB_REF_NAME" != "$EXPECTED_BRANCH" ]]; then
+            echo "Expected branch: $EXPECTED_BRANCH"
+            echo "Actual branch: $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+          if [[ ! "$VERSION_NUMBER" =~ $VERSION_PATTERN ]]; then
+            echo "Invalid version: $VERSION_NUMBER"
             exit 1
           fi
 
