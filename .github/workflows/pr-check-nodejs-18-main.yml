@@ -169,3 +169,4 @@ jobs:
           tags: ${{ steps.image.outputs.name }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
