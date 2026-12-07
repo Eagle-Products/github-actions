@@ -1,5 +1,5 @@
 
-name: Reusable Node.js 18 Build
+name: Reusable Node.js Build
 
 on:
   workflow_call:
@@ -19,16 +19,23 @@ on:
         required: true
         type: string
 
-      coverage_path:
-        description: Repository-specific LCOV coverage file path
-        required: true
-        type: string
-
-      ignore_engines:
-        description: Temporarily ignore dependency Node.js engine checks when explicitly required
+      node_version:
+        description: Node.js version
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: "18"
+
+      coverage_path:
+        description: Repository-specific LCOV coverage file
+        required: false
+        type: string
+        default: ""
+
+      test_command:
+        description: Command used to run tests
+        required: false
+        type: string
+        default: "yarn test:cov"
 
     secrets:
       NODE_AUTH_TOKEN:
@@ -77,10 +84,12 @@ jobs:
 
           echo "Branch and version validation successful"
 
-      - name: Setup Node.js 18
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: ${{ inputs.node_version }}
+          registry-url: https://npm.pkg.github.com
+          scope: "@${{ inputs.org_name }}"
 
       - name: Configure GitHub Packages authentication
         shell: bash
@@ -94,44 +103,28 @@ jobs:
           fi
 
           ORG_SCOPE="$(echo "$ORG_NAME" | tr '[:upper:]' '[:lower:]')"
+          AUTH_FILE="${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
 
-          NPMRC="$RUNNER_TEMP/npmrc"
+          cat >> "$AUTH_FILE" <<EOF
+          @${ORG_SCOPE}:registry=https://npm.pkg.github.com
+          //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+          always-auth=true
+          EOF
 
-          printf '@%s:registry=https://npm.pkg.github.com\n' "$ORG_SCOPE" > "$NPMRC"
-          printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" >> "$NPMRC"
-          printf 'always-auth=true\n' >> "$NPMRC"
-
-          echo "NPM_CONFIG_USERCONFIG=$NPMRC" >> "$GITHUB_ENV"
-
-          echo "GitHub Packages authentication configured for @$ORG_SCOPE"
+          echo "GitHub Packages authentication configured for @${ORG_SCOPE}"
 
       - name: Install dependencies
-        shell: bash
+        run: yarn install
         env:
-          IGNORE_ENGINES: ${{ inputs.ignore_engines }}
-        run: |
-          if [[ -f yarn.lock ]]; then
-            echo "Installing dependencies using committed yarn.lock"
-
-            if [[ "$IGNORE_ENGINES" == "true" ]]; then
-              yarn install --frozen-lockfile --ignore-engines
-            else
-              yarn install --frozen-lockfile
-            fi
-          else
-            echo "WARNING: yarn.lock is missing. Generating dependencies without frozen-lockfile."
-
-            if [[ "$IGNORE_ENGINES" == "true" ]]; then
-              yarn install --ignore-engines
-            else
-              yarn install
-            fi
-          fi
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
       - name: Run tests and generate coverage
-        run: yarn test:cov
+        run: ${{ inputs.test_command }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      - name: Verify coverage report
+      - name: Verify coverage file
+        if: ${{ inputs.coverage_path != '' }}
         shell: bash
         env:
           COVERAGE_PATH: ${{ inputs.coverage_path }}
@@ -141,13 +134,22 @@ jobs:
             exit 1
           fi
 
-          echo "Coverage report found: $COVERAGE_PATH"
+          echo "Coverage file verified: $COVERAGE_PATH"
 
       - name: Publish coverage report
+        if: ${{ inputs.coverage_path != '' }}
         uses: romeovs/lcov-reporter-action@v0.2.21
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           lcov-file: ${{ inputs.coverage_path }}
+
+      - name: Prepare Docker image name
+        id: image
+        shell: bash
+        run: |
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "Docker image: $IMAGE_NAME"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -164,8 +166,6 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ inputs.VERSION_NUMBER }}
-          build-args: |
-            IGNORE_ENGINES=${{ inputs.ignore_engines }}
+          tags: ${{ steps.image.outputs.name }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
