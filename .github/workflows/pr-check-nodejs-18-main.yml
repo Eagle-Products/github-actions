@@ -10,7 +10,7 @@ on:
         type: string
 
       org_name:
-        description: GitHub Packages organization scope
+        description: GitHub Packages organization scope without @
         required: true
         type: string
 
@@ -18,6 +18,17 @@ on:
         description: Release channel - dev or uat
         required: true
         type: string
+
+      coverage_path:
+        description: Repository-specific LCOV coverage file path
+        required: true
+        type: string
+
+      ignore_engines:
+        description: Temporarily ignore dependency Node.js engine checks when explicitly required
+        required: false
+        type: boolean
+        default: false
 
     secrets:
       NODE_AUTH_TOKEN:
@@ -33,6 +44,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
       - name: Validate branch and version
         shell: bash
         env:
@@ -61,32 +75,86 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout source
-        uses: actions/checkout@v4
+          echo "Branch and version validation successful"
 
-      - name: Setup Node.js
+      - name: Setup Node.js 18
         uses: actions/setup-node@v4
         with:
           node-version: 18
-          registry-url: https://npm.pkg.github.com
-          scope: '@${{ inputs.org_name }}'
 
-      - name: Install dependencies
-        run: yarn install --frozen-lockfile
+      - name: Configure GitHub Packages authentication
+        shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+          ORG_NAME: ${{ inputs.org_name }}
+        run: |
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo "NODE_AUTH_TOKEN is empty"
+            exit 1
+          fi
+
+          ORG_SCOPE="$(echo "$ORG_NAME" | tr '[:upper:]' '[:lower:]')"
+
+          NPMRC="$RUNNER_TEMP/npmrc"
+
+          printf '@%s:registry=https://npm.pkg.github.com\n' "$ORG_SCOPE" > "$NPMRC"
+          printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" >> "$NPMRC"
+          printf 'always-auth=true\n' >> "$NPMRC"
+
+          echo "NPM_CONFIG_USERCONFIG=$NPMRC" >> "$GITHUB_ENV"
+
+          echo "GitHub Packages authentication configured for @$ORG_SCOPE"
+
+      - name: Install dependencies
+        shell: bash
+        env:
+          IGNORE_ENGINES: ${{ inputs.ignore_engines }}
+        run: |
+          if [[ -f yarn.lock ]]; then
+            echo "Installing dependencies using committed yarn.lock"
+
+            if [[ "$IGNORE_ENGINES" == "true" ]]; then
+              yarn install --frozen-lockfile --ignore-engines
+            else
+              yarn install --frozen-lockfile
+            fi
+          else
+            echo "WARNING: yarn.lock is missing. Generating dependencies without frozen-lockfile."
+
+            if [[ "$IGNORE_ENGINES" == "true" ]]; then
+              yarn install --ignore-engines
+            else
+              yarn install
+            fi
+          fi
 
       - name: Run tests and generate coverage
         run: yarn test:cov
+
+      - name: Verify coverage report
+        shell: bash
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+          COVERAGE_PATH: ${{ inputs.coverage_path }}
+        run: |
+          if [[ ! -f "$COVERAGE_PATH" ]]; then
+            echo "Coverage file not found: $COVERAGE_PATH"
+            exit 1
+          fi
+
+          echo "Coverage report found: $COVERAGE_PATH"
+
+      - name: Publish coverage report
+        uses: romeovs/lcov-reporter-action@v0.2.21
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          lcov-file: ${{ inputs.coverage_path }}
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ github.token }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -96,6 +164,8 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/eagle-products/eap-analyzer-service:${{ inputs.VERSION_NUMBER }}
+          tags: ghcr.io/${{ github.repository }}:${{ inputs.VERSION_NUMBER }}
+          build-args: |
+            IGNORE_ENGINES=${{ inputs.ignore_engines }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
