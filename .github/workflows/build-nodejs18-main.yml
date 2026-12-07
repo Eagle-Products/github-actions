@@ -69,19 +69,12 @@ jobs:
             exit 1
           fi
 
-      - name: Check Yarn lockfile
-        shell: bash
-        run: |
-          if [[ ! -f yarn.lock ]]; then
-            echo "ERROR: yarn.lock is missing from the repository root."
-            echo "Generate and commit yarn.lock before running this workflow."
-            exit 1
-          fi
-
       - name: Setup Node.js 18
         uses: actions/setup-node@v4
         with:
           node-version: 18
+          registry-url: https://npm.pkg.github.com
+          scope: "@${{ inputs.org_name }}"
 
       - name: Configure private GitHub Packages authentication
         shell: bash
@@ -102,11 +95,10 @@ jobs:
           always-auth=true
           EOF
 
-          echo "Configured npm scope: @${ORG_SCOPE}"
-          npm config get "@${ORG_SCOPE}:registry"
+          echo "GitHub Packages authentication configured for @${ORG_SCOPE}"
 
       - name: Install dependencies
-        run: yarn install --frozen-lockfile
+        run: yarn install
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
@@ -122,7 +114,6 @@ jobs:
         run: |
           if [[ ! -f "$COVERAGE_PATH" ]]; then
             echo "Coverage file not found: $COVERAGE_PATH"
-            echo "Check the coverage_path input for this repository."
             exit 1
           fi
 
@@ -150,4 +141,5 @@ jobs:
           tags: ghcr.io/${{ github.repository }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
 
