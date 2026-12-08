@@ -26,7 +26,13 @@ on:
         default: ""
 
       run_build:
-        description: Run yarn build before tests when required by the repository
+        description: Run yarn build before tests when required
+        required: false
+        type: boolean
+        default: false
+
+      run_build_lib:
+        description: Run yarn build:lib before tests when required
         required: false
         type: boolean
         default: false
@@ -115,6 +121,12 @@ jobs:
 
       - name: Install dependencies
         run: yarn install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      - name: Build library dependencies
+        if: ${{ inputs.run_build_lib }}
+        run: yarn build:lib
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
