@@ -25,6 +25,12 @@ on:
         type: string
         default: ""
 
+      run_build:
+        description: Run yarn build before tests when required by the repository
+        required: false
+        type: boolean
+        default: false
+
     secrets:
       NODE_AUTH_TOKEN:
         required: true
@@ -106,6 +112,12 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
+      - name: Build application and workspace packages
+        if: ${{ inputs.run_build }}
+        run: yarn build
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
       - name: Run tests and generate coverage
         run: yarn test:cov
         env:
@@ -157,6 +169,3 @@ jobs:
           tags: ${{ steps.image.outputs.name }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
-
-
-
