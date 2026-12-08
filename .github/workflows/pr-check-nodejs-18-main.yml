@@ -1,5 +1,5 @@
 
-name: Reusable Node.js 18 Build
+name: Reusable Node.js Build
 
 on:
   workflow_call:
@@ -10,9 +10,15 @@ on:
         type: string
 
       org_name:
-        description: GitHub Packages organization scope without @
+        description: Primary GitHub Packages organization scope without @
         required: true
         type: string
+
+      additional_npm_scopes:
+        description: Additional comma-separated GitHub Packages scopes without @
+        required: false
+        type: string
+        default: ""
 
       release_channel:
         description: Release channel - dev or uat
@@ -36,6 +42,12 @@ on:
         required: false
         type: boolean
         default: false
+
+      run_tests:
+        description: Run yarn test:cov
+        required: false
+        type: boolean
+        default: true
 
       node_version:
         description: Node.js version required by the repository
@@ -66,6 +78,8 @@ jobs:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
         run: |
+          set -euo pipefail
+
           if [[ "$RELEASE_CHANNEL" == "dev" ]]; then
             EXPECTED_BRANCH="dev"
             VERSION_PATTERN='^v1\.dev\.[0-9]+$'
@@ -102,22 +116,37 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
           ORG_NAME: ${{ inputs.org_name }}
+          ADDITIONAL_NPM_SCOPES: ${{ inputs.additional_npm_scopes }}
         run: |
+          set -euo pipefail
+
           if [[ -z "$NODE_AUTH_TOKEN" ]]; then
             echo "NODE_AUTH_TOKEN is empty"
             exit 1
           fi
 
-          ORG_SCOPE="$(echo "$ORG_NAME" | tr '[:upper:]' '[:lower:]')"
           AUTH_FILE="${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
+          ORG_SCOPE="$(echo "$ORG_NAME" | tr '[:upper:]' '[:lower:]')"
 
-          cat >> "$AUTH_FILE" <<EOF
-          @${ORG_SCOPE}:registry=https://npm.pkg.github.com
-          //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-          always-auth=true
-          EOF
+          touch "$AUTH_FILE"
 
-          echo "GitHub Packages authentication configured for @${ORG_SCOPE}"
+          printf '@%s:registry=https://npm.pkg.github.com\n' "$ORG_SCOPE" >> "$AUTH_FILE"
+
+          if [[ -n "$ADDITIONAL_NPM_SCOPES" ]]; then
+            while IFS= read -r scope; do
+              scope="$(echo "$scope" | xargs)"
+              scope="$(echo "$scope" | tr '[:upper:]' '[:lower:]')"
+
+              if [[ -n "$scope" ]]; then
+                printf '@%s:registry=https://npm.pkg.github.com\n' "$scope" >> "$AUTH_FILE"
+              fi
+            done < <(printf '%s' "$ADDITIONAL_NPM_SCOPES" | tr ',' '\n')
+          fi
+
+          printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" >> "$AUTH_FILE"
+          printf 'always-auth=true\n' >> "$AUTH_FILE"
+
+          echo "GitHub Packages authentication configured."
 
       - name: Install dependencies
         run: yarn install
@@ -137,16 +166,19 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
       - name: Run tests and generate coverage
+        if: ${{ inputs.run_tests }}
         run: yarn test:cov
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
       - name: Verify coverage file
-        if: ${{ inputs.coverage_path != '' }}
+        if: ${{ inputs.run_tests && inputs.coverage_path != '' }}
         shell: bash
         env:
           COVERAGE_PATH: ${{ inputs.coverage_path }}
         run: |
+          set -euo pipefail
+
           if [[ ! -f "$COVERAGE_PATH" ]]; then
             echo "Coverage file not found: $COVERAGE_PATH"
             exit 1
@@ -155,7 +187,7 @@ jobs:
           echo "Coverage file verified: $COVERAGE_PATH"
 
       - name: Publish coverage report
-        if: ${{ inputs.coverage_path != '' }}
+        if: ${{ inputs.run_tests && inputs.coverage_path != '' }}
         uses: romeovs/lcov-reporter-action@v0.2.21
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -187,4 +219,5 @@ jobs:
           tags: ${{ steps.image.outputs.name }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
 
