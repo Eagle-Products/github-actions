@@ -31,6 +31,12 @@ on:
         type: boolean
         default: false
 
+      node_version:
+        description: Node.js version required by the repository
+        required: false
+        type: string
+        default: "18"
+
     secrets:
       NODE_AUTH_TOKEN:
         required: true
@@ -78,10 +84,10 @@ jobs:
 
           echo "Branch and version validation successful."
 
-      - name: Setup Node.js 18
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: ${{ inputs.node_version }}
           registry-url: https://npm.pkg.github.com
           scope: "@${{ inputs.org_name }}"
 
@@ -169,3 +175,4 @@ jobs:
           tags: ${{ steps.image.outputs.name }}:${{ inputs.VERSION_NUMBER }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
