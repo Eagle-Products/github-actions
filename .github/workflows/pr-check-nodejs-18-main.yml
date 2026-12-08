@@ -20,9 +20,10 @@ on:
         type: string
 
       coverage_path:
-        description: Repository-specific LCOV coverage file
-        required: true
+        description: Optional repository-specific LCOV coverage file
+        required: false
         type: string
+        default: ""
 
     secrets:
       NODE_AUTH_TOKEN:
@@ -69,7 +70,7 @@ jobs:
             exit 1
           fi
 
-          echo "Branch and version validation successful"
+          echo "Branch and version validation successful."
 
       - name: Setup Node.js 18
         uses: actions/setup-node@v4
@@ -111,6 +112,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
       - name: Verify coverage file
+        if: ${{ inputs.coverage_path != '' }}
         shell: bash
         env:
           COVERAGE_PATH: ${{ inputs.coverage_path }}
@@ -123,6 +125,7 @@ jobs:
           echo "Coverage file verified: $COVERAGE_PATH"
 
       - name: Publish coverage report
+        if: ${{ inputs.coverage_path != '' }}
         uses: romeovs/lcov-reporter-action@v0.2.21
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
