@@ -1,3 +1,4 @@
+
 name: Pre Pull Request Check Nodejs Main
 
 on:
@@ -32,30 +33,45 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Use Node.js 24
+      # 2. Configure Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
+      # 3. Configure private GitHub Packages authentication
       - name: Create NPMRC
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
         run: |
-          echo "//npm.pkg.github.com/:_authToken=${{ secrets.NODE_AUTH_TOKEN }}" >> ~/.npmrc
-          echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com" >> ~/.npmrc
+          set -euo pipefail
+
+          {
+            echo "@${{ inputs.org_name }}:registry=https://npm.pkg.github.com"
+            echo "always-auth=true"
+            echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}"
+          } >> ~/.npmrc
+
           echo 'registry "https://registry.yarnpkg.com"' >> ~/.yarnrc
 
+      # 4. Install dependencies
       - name: Yarn Install
         run: yarn install
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
+      # 5. Run tests and generate coverage
       - name: Run tests
         run: yarn test:cov
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
+      # 6. Upload coverage report
       - name: Coveralls
         if: success()
         uses: romeovs/lcov-reporter-action@v0.2.21
@@ -63,25 +79,29 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           lcov-file: ./packages/scheduler-core/coverage/lcov.info
 
-      - name: Check is template repo
+      # 7. Check template repository
+      - name: Check template repository
         id: check_template_repo
-        uses: andstor/file-existence-action@v1
+        uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
 
+      # 8. Configure Node.js for GitHub Packages
       - name: Configure Node.js for GitHub Packages
         uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: "https://npm.pkg.github.com"
+          registry-url: https://npm.pkg.github.com
           scope: "@${{ inputs.org_name }}"
 
+      # 9. Configure Git user
       - name: Configure git user
         run: |
           git config --global user.name "${{ github.actor }}"
           git config --global user.email "${{ github.actor }}@users.noreply.github.com"
 
-      - name: Publish DEV package release
+      # 10. Publish DEV package
+      - name: Publish DEV package
         if: >-
           inputs.release_channel == 'dev' &&
           github.ref == 'refs/heads/dev' &&
@@ -91,11 +111,23 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
+      # 11. Publish PR canary package
       - name: Publish PR Canary Package
         if: >-
           github.event_name == 'pull_request' &&
           steps.check_template_repo.outputs.files_exists == 'false'
         run: yarn release --canary --preid pr${{ github.event.number }}bld${{ github.run_number }} --yes
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      # 12. Publish UAT package
+      - name: Publish UAT package
+        if: >-
+          inputs.release_channel == 'uat' &&
+          github.ref == 'refs/heads/master' &&
+          github.event_name == 'push' &&
+          steps.check_template_repo.outputs.files_exists == 'false'
+        run: yarn release --canary --preid uat${{ github.run_number }} --yes
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
@@ -106,15 +138,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Check is template repo
+      # 2. Check template repository
+      - name: Check template repository
         id: check_template_repo
-        uses: andstor/file-existence-action@v1
+        uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
 
+      # 3. Extract Docker metadata
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -124,16 +159,19 @@ jobs:
             type=ref,event=branch
             type=ref,event=tag
             type=ref,event=pr
-            type=raw,value=${{ inputs.VERSION_NUMBER }}
+            type=raw,value=${{ inputs.VERSION_NUMBER }},enable=${{ github.event_name != 'pull_request' }}
             type=sha,prefix=sha-
 
+      # 4. Set up QEMU
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
+      # 5. Set up Docker Buildx
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GHCR
+      # 6. Login to GHCR only for non-PR events
+      - name: Login to GHCR
         if: >-
           github.event_name != 'pull_request' &&
           steps.check_template_repo.outputs.files_exists == 'false'
@@ -143,6 +181,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # 7. Render deployment YAML
       - name: Render Deployment YAML TMP
         uses: nowactions/envsubst@v1
         with:
@@ -159,6 +198,9 @@ jobs:
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
+      # 8. Build Docker image
+      # PR: build only, do not push
+      # Push to master: build and publish UAT image
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
