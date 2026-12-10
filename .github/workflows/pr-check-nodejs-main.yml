@@ -37,7 +37,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      # 2. Configure Node.js
+      # 2. Configure Node.js 24
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -79,12 +79,39 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           lcov-file: ./packages/scheduler-core/coverage/lcov.info
 
-      # 7. Check template repository
+      # 7. Check whether this is a template repository
       - name: Check template repository
         id: check_template_repo
         uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
+
+      # 8. Configure Node.js for GitHub Packages publishing
+      - name: Setup Node.js for GitHub Packages
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@${{ inputs.org_name }}"
+
+      # 9. Configure Git user for Lerna
+      - name: Configure git user
+        run: |
+          git config --global user.name "${{ github.actor }}"
+          git config --global user.email "${{ github.actor }}@users.noreply.github.com"
+
+      # 10. Publish Lerna canary packages for Pull Requests only
+      - name: Publish to GitHub Packages - PR Canary
+        if: >-
+          steps.check_template_repo.outputs.files_exists == 'false' &&
+          github.event_name == 'pull_request'
+        run: |
+          yarn release --canary --preid pr${{ github.event.number }}bld${{ github.run_number }} --yes
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      # Normal Lerna release is intentionally not run on push.
+      # The previous automatic yarn release --yes caused an existing Git tag conflict.
 
   docker-build:
     name: Docker Build and Publish
@@ -97,7 +124,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      # 2. Check template repository
+      # 2. Check whether this is a template repository
       - name: Check template repository
         id: check_template_repo
         uses: andstor/file-existence-action@v3
@@ -123,7 +150,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # 6. Login to GHCR only for push events
+      # 6. Login to GHCR only for non-PR events
       - name: Login to GHCR
         if: >-
           github.event_name != 'pull_request' &&
@@ -134,7 +161,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 7. Render deployment YAML
+      # 7. Render deployment YAML with the image version
       - name: Render Deployment YAML TMP
         uses: nowactions/envsubst@v1
         with:
@@ -152,8 +179,8 @@ jobs:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
       # 8. Build and publish Docker image
-      # PR: build only
-      # Push: build and publish
+      # PR: Build only, do not push.
+      # Push: Build and publish to GHCR.
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -169,3 +196,4 @@ jobs:
           cache-to: type=gha,mode=max
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
