@@ -32,16 +32,22 @@ jobs:
     name: Node.js 24 Build and Test
     runs-on: ubuntu-latest
 
+    strategy:
+      matrix:
+        node-version: [24.x]
+
     steps:
-      # 1. Checkout source code
+      # 1. Checkout source code and fetch complete Git history and tags
       - name: Checkout source code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      # 2. Configure Node.js 24
-      - name: Setup Node.js
+      # 2. Configure Node.js
+      - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node-version }}
 
       # 3. Configure private GitHub Packages authentication
       - name: Create NPMRC
@@ -80,17 +86,17 @@ jobs:
           lcov-file: ./packages/scheduler-core/coverage/lcov.info
 
       # 7. Check whether this is a template repository
-      - name: Check template repository
+      - name: Check is template repo
         id: check_template_repo
         uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
 
-      # 8. Configure Node.js for GitHub Packages publishing
-      - name: Setup Node.js for GitHub Packages
+      # 8. Configure Node.js for GitHub Packages
+      - name: Configure Node.js for GitHub Packages
         uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node-version }}
           registry-url: "https://npm.pkg.github.com"
           scope: "@${{ inputs.org_name }}"
 
@@ -100,7 +106,7 @@ jobs:
           git config --global user.name "${{ github.actor }}"
           git config --global user.email "${{ github.actor }}@users.noreply.github.com"
 
-      # 10. Publish Lerna canary packages for Pull Requests only
+      # 10. Publish Lerna canary packages for Pull Requests
       - name: Publish to GitHub Packages - PR Canary
         if: >-
           steps.check_template_repo.outputs.files_exists == 'false' &&
@@ -110,8 +116,17 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # Normal Lerna release is intentionally not run on push.
-      # The previous automatic yarn release --yes caused an existing Git tag conflict.
+      # 11. Publish normal Lerna release only from master
+      # This avoids normal Lerna releases on DEV pushes.
+      - name: Publish to GitHub Packages - Release
+        if: >-
+          steps.check_template_repo.outputs.files_exists == 'false' &&
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/master'
+        run: |
+          yarn release --yes
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
   docker-build:
     name: Docker Build and Publish
@@ -123,24 +138,28 @@ jobs:
       # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # 2. Check whether this is a template repository
-      - name: Check template repository
+      - name: Check is template repo
         id: check_template_repo
         uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
 
       # 3. Extract Docker metadata
-      - name: Extract Docker metadata
+      - name: Extract metadata (tags and labels) for Docker
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ inputs.VERSION_NUMBER }},enable=${{ github.event_name != 'pull_request' }}
+            type=schedule
+            type=ref,event=branch
+            type=ref,event=tag
             type=ref,event=pr
-            type=sha,prefix=sha-
+            type=raw,value=${{ inputs.VERSION_NUMBER }},enable=${{ github.event_name != 'pull_request' }}
 
       # 4. Set up QEMU
       - name: Set up QEMU
@@ -151,7 +170,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       # 6. Login to GHCR only for non-PR events
-      - name: Login to GHCR
+      - name: Log in to the Container registry
         if: >-
           github.event_name != 'pull_request' &&
           steps.check_template_repo.outputs.files_exists == 'false'
@@ -161,7 +180,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 7. Render deployment YAML with the image version
+      # 7. Render Deployment YAML TMP
       - name: Render Deployment YAML TMP
         uses: nowactions/envsubst@v1
         with:
@@ -170,6 +189,7 @@ jobs:
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
+      # 8. Render Deployment YAML
       - name: Render Deployment YAML
         uses: nowactions/envsubst@v1
         with:
@@ -178,9 +198,9 @@ jobs:
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
-      # 8. Build and publish Docker image
-      # PR: Build only, do not push.
-      # Push: Build and publish to GHCR.
+      # 9. Build and push Docker image
+      # PR: Build only; do not push.
+      # Push/merge: Build and publish to GHCR.
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
