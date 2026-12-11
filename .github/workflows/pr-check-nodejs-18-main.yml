@@ -61,7 +61,7 @@ on:
 
 # The caller must grant these permissions too.
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 jobs:
@@ -203,13 +203,15 @@ jobs:
 
           echo "Coverage file verified: $COVERAGE_PATH"
 
-      # 10. Publish coverage report as a commit comment
-      - name: Publish coverage report
+      # 10. Upload coverage report as a GitHub Actions artifact
+      - name: Upload coverage report
         if: ${{ inputs.run_tests && inputs.coverage_path != '' }}
-        uses: romeovs/lcov-reporter-action@v0.2.21
+        uses: actions/upload-artifact@v4
         with:
-          github-token: ${{ github.token }}
-          lcov-file: ${{ inputs.coverage_path }}
+          name: coverage-report-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ inputs.coverage_path }}
+          if-no-files-found: error
+          retention-days: 14
 
       # 11. Prepare Docker image name and tag
       - name: Prepare Docker image metadata
@@ -260,6 +262,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
 
 
 
