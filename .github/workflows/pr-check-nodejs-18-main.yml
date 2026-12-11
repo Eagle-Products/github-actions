@@ -59,10 +59,10 @@ on:
       NODE_AUTH_TOKEN:
         required: true
 
+# The caller must grant these permissions too.
 permissions:
-  contents: read
+  contents: write
   packages: write
-  pull-requests: write
 
 jobs:
   build:
@@ -89,11 +89,9 @@ jobs:
           if [[ "$RELEASE_CHANNEL" == "dev" ]]; then
             EXPECTED_BRANCH="dev"
             VERSION_PATTERN='^v1\.dev\.[0-9]+$'
-
           elif [[ "$RELEASE_CHANNEL" == "uat" ]]; then
             EXPECTED_BRANCH="master"
             VERSION_PATTERN='^v1\.uat\.[0-9]+$'
-
           else
             echo "Unsupported release channel: $RELEASE_CHANNEL"
             exit 1
@@ -205,12 +203,12 @@ jobs:
 
           echo "Coverage file verified: $COVERAGE_PATH"
 
-      # 10. Publish coverage report
+      # 10. Publish coverage report as a commit comment
       - name: Publish coverage report
         if: ${{ inputs.run_tests && inputs.coverage_path != '' }}
         uses: romeovs/lcov-reporter-action@v0.2.21
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ github.token }}
           lcov-file: ${{ inputs.coverage_path }}
 
       # 11. Prepare Docker image name and tag
@@ -244,7 +242,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
       # 13. Setup Docker Buildx
       - name: Setup Docker Buildx
@@ -262,6 +260,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
+
 
 
 
