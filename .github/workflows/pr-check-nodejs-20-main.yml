@@ -45,19 +45,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      # 2. Validate release channel, branch and Docker image version
+      # 2. Validate release channel, target branch and version
       - name: Validate release channel and version
         env:
           RELEASE_CHANNEL: ${{ inputs.release_channel }}
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
-          BRANCH_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -e
+
+          # PR: validate the target branch.
+          # Push/manual run: validate the actual branch.
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BRANCH_NAME="$BASE_REF"
+          else
+            BRANCH_NAME="$REF_NAME"
+          fi
+
+          echo "Event: $EVENT_NAME"
+          echo "Validated branch: $BRANCH_NAME"
+          echo "Release channel: $RELEASE_CHANNEL"
+          echo "Docker image version: $VERSION_NUMBER"
 
           case "$RELEASE_CHANNEL" in
             dev)
               if [[ "$BRANCH_NAME" != "dev" ]]; then
-                echo "ERROR: DEV builds must run from dev branch."
+                echo "ERROR: DEV builds must target or run from dev branch."
                 exit 1
               fi
 
@@ -69,7 +84,7 @@ jobs:
 
             uat)
               if [[ "$BRANCH_NAME" != "master" ]]; then
-                echo "ERROR: UAT builds must run from master branch."
+                echo "ERROR: UAT builds must target or run from master branch."
                 exit 1
               fi
 
@@ -97,9 +112,7 @@ jobs:
               ;;
           esac
 
-          echo "Release channel: $RELEASE_CHANNEL"
-          echo "Branch: $BRANCH_NAME"
-          echo "Docker image version: $VERSION_NUMBER"
+          echo "Branch validation successful."
 
       # 3. Configure Node.js 20
       - name: Use Node.js 20
@@ -213,7 +226,8 @@ jobs:
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
-      # 9. Build and publish Docker image
+      # 9. Build Docker image.
+      # PR builds validate the image but do not push it.
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
