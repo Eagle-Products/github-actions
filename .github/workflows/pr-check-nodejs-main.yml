@@ -23,6 +23,10 @@ on:
       NODE_AUTH_TOKEN:
         required: true
 
+permissions:
+  contents: write
+  packages: write
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
@@ -37,7 +41,7 @@ jobs:
         node-version: [24.x]
 
     steps:
-      # 1. Checkout source code and fetch complete Git history and tags
+      # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
         with:
@@ -49,7 +53,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      # 3. Configure private GitHub Packages authentication
+      # 3. Configure GitHub Packages authentication
       - name: Create NPMRC
         shell: bash
         env:
@@ -71,28 +75,35 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # 5. Run tests and generate coverage
+      # 5. Build internal workspace libraries BEFORE tests and publishing.
+      # authentication-base depends on authentication-dto and authentication-proto.
+      - name: Build workspace libraries
+        run: yarn build:lib
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+
+      # 6. Run tests and generate coverage
       - name: Run tests
         run: yarn test:cov
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # 6. Publish coverage report
+      # 7. Publish coverage report when the expected file exists
       - name: Coveralls
-        if: success()
+        if: success() && hashFiles('packages/authentication-base/coverage/lcov.info') != ''
         uses: romeovs/lcov-reporter-action@v0.2.21
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          lcov-file: ./packages/scheduler-core/coverage/lcov.info
+          lcov-file: ./packages/authentication-base/coverage/lcov.info
 
-      # 7. Check whether this is a template repository
+      # 8. Check whether this is a template repository
       - name: Check is template repo
         id: check_template_repo
         uses: andstor/file-existence-action@v3
         with:
           files: ".template_repo"
 
-      # 8. Configure Node.js for GitHub Packages
+      # 9. Configure Node.js for GitHub Packages
       - name: Configure Node.js for GitHub Packages
         uses: actions/setup-node@v4
         with:
@@ -100,13 +111,13 @@ jobs:
           registry-url: "https://npm.pkg.github.com"
           scope: "@${{ inputs.org_name }}"
 
-      # 9. Configure Git user for Lerna
+      # 10. Configure Git user for Lerna
       - name: Configure git user
         run: |
           git config --global user.name "${{ github.actor }}"
           git config --global user.email "${{ github.actor }}@users.noreply.github.com"
 
-      # 10. Publish Lerna canary packages for Pull Requests
+      # 11. Publish canary packages for Pull Requests
       - name: Publish to GitHub Packages - PR Canary
         if: >-
           steps.check_template_repo.outputs.files_exists == 'false' &&
@@ -116,18 +127,17 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
-      # 11. Publish normal Lerna release only from master
-      # This avoids normal Lerna releases on DEV pushes.
+      # 12. Publish normal release only from master
       - name: Publish to GitHub Packages - Release
         if: >-
           steps.check_template_repo.outputs.files_exists == 'false' &&
           github.event_name != 'pull_request' &&
           github.ref == 'refs/heads/master'
-        run: |
-          yarn release --yes
+        run: yarn release --yes
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
 
+  # Docker image build and publication
   docker-build:
     name: Docker Build and Publish
     needs:
@@ -198,9 +208,7 @@ jobs:
         env:
           VERSION_NUMBER: ${{ inputs.VERSION_NUMBER }}
 
-      # 9. Build and push Docker image
-      # PR: Build only; do not push.
-      # Push/merge: Build and publish to GHCR.
+      # 9. Build Docker image; push only for non-PR events
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -216,4 +224,3 @@ jobs:
           cache-to: type=gha,mode=max
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.NODE_AUTH_TOKEN }}
-
